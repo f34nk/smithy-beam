@@ -61,29 +61,14 @@ generate(Cfg, State) ->
                 "Verify with: smithy --help\n"};
         Smithy ->
             Root = rebar_dir:root_dir(State),
-            Language = proplists:get_value(language, Cfg, erlang),
-            Kind = proplists:get_value(kind, Cfg, client),
-            Models = proplists:get_value(models, Cfg, "model"),
-            Output = proplists:get_value(output, Cfg, "src/generated"),
-            Edition = proplists:get_value(edition, Cfg),
-            case Edition of
-                undefined ->
-                    {error, "smithy_beam: missing required {edition, \"...\"}"};
-                _ ->
-                    Plugin = plugin_id(Language, Kind),
-                    CodegenVersion = proplists:get_value(codegen_version, Cfg, ?CODEGEN_VERSION),
-                    ExtraDeps = proplists:get_value(maven_deps, Cfg, []),
-                    Service = proplists:get_value(service, Cfg, undefined),
-                    Name = proplists:get_value(name, Cfg, undefined),
-                    ModelsAbs = filename:absname(Models, Root),
-                    OutputAbs = filename:absname(Output, Root),
+            case resolve_config(Cfg, Root) of
+                {error, _} = Error ->
+                    Error;
+                {ok, ConfigPath, Plugin, OutputAbs} ->
                     Scratch = filename:join(Root, "_build/smithy_beam"),
                     ScratchOut = filename:join(Scratch, "out"),
                     ok = filelib:ensure_dir(filename:join(Scratch, "dummy")),
                     ok = filelib:ensure_dir(filename:join(ScratchOut, "dummy")),
-                    ConfigPath = filename:join(Scratch, "smithy-build.json"),
-                    Json = build_json(Language, CodegenVersion, ExtraDeps, ModelsAbs, Plugin, Edition, Service, Name),
-                    ok = file:write_file(ConfigPath, Json),
                     Cmd = string:join(
                         [
                             Smithy,
@@ -111,6 +96,86 @@ generate(Cfg, State) ->
             end
     end.
 
+resolve_config(Cfg, Root) ->
+    case proplists:get_value(config_file, Cfg, undefined) of
+        undefined ->
+            resolve_auto_config(Cfg, Root);
+        ConfigFile ->
+            resolve_config_file(Cfg, Root, ConfigFile)
+    end.
+
+resolve_config_file(Cfg, Root, ConfigFile) ->
+    ConfigPath = filename:absname(ConfigFile, Root),
+    case filelib:is_regular(ConfigPath) of
+        false ->
+            {error, io_lib:format("smithy_beam: config_file not found: ~s", [ConfigPath])};
+        true ->
+            case resolve_plugin(Cfg) of
+                {error, _} = Error ->
+                    Error;
+                {ok, Plugin} ->
+                    Language = proplists:get_value(language, Cfg, erlang),
+                    Output = proplists:get_value(output, Cfg, default_output(Language)),
+                    OutputAbs = filename:absname(Output, Root),
+                    {ok, ConfigPath, Plugin, OutputAbs}
+            end
+    end.
+
+resolve_auto_config(Cfg, Root) ->
+    Language = proplists:get_value(language, Cfg, erlang),
+    Kind = proplists:get_value(kind, Cfg, client),
+    Models = proplists:get_value(models, Cfg, "model"),
+    Output = proplists:get_value(output, Cfg, default_output(Language)),
+    Edition = proplists:get_value(edition, Cfg),
+    case Edition of
+        undefined ->
+            {error, "smithy_beam: missing required {edition, \"...\"}"};
+        _ ->
+            Plugin = plugin_id(Language, Kind),
+            CodegenVersion = proplists:get_value(codegen_version, Cfg, ?CODEGEN_VERSION),
+            ExtraDeps = proplists:get_value(maven_deps, Cfg, []),
+            Service = proplists:get_value(service, Cfg, undefined),
+            Name = proplists:get_value(name, Cfg, undefined),
+            Protocol = proplists:get_value(protocol, Cfg, undefined),
+            ModelsAbs = filename:absname(Models, Root),
+            OutputAbs = filename:absname(Output, Root),
+            Scratch = filename:join(Root, "_build/smithy_beam"),
+            ok = filelib:ensure_dir(filename:join(Scratch, "dummy")),
+            ConfigPath = filename:join(Scratch, "smithy-build.json"),
+            Json = build_json(
+                Language,
+                CodegenVersion,
+                ExtraDeps,
+                ModelsAbs,
+                Plugin,
+                Edition,
+                Service,
+                Name,
+                Protocol
+            ),
+            ok = file:write_file(ConfigPath, Json),
+            {ok, ConfigPath, Plugin, OutputAbs}
+    end.
+
+resolve_plugin(Cfg) ->
+    case proplists:get_value(plugin, Cfg, undefined) of
+        Plugin when is_list(Plugin), Plugin =/= [] ->
+            {ok, Plugin};
+        undefined ->
+            case {proplists:get_value(language, Cfg, undefined), proplists:get_value(kind, Cfg, undefined)} of
+                {Language, Kind} when Language =/= undefined, Kind =/= undefined ->
+                    {ok, plugin_id(Language, Kind)};
+                _ ->
+                    {error,
+                        "smithy_beam: config_file mode requires {plugin, \"...\"} or both {language, ...} and {kind, ...}"}
+            end;
+        _ ->
+            {error, "smithy_beam: invalid {plugin, \"...\"}"}
+    end.
+
+default_output(elixir) -> "lib/generated";
+default_output(_) -> "src/generated".
+
 plugin_id(elixir, client) -> "elixir-client-codegen";
 plugin_id(elixir, server) -> "elixir-server-codegen";
 plugin_id(elixir, types) -> "elixir-types-codegen";
@@ -123,13 +188,14 @@ plugin_id(L, K) ->
 codegen_artifact(elixir) -> "codegen-elixir";
 codegen_artifact(erlang) -> "codegen-erlang".
 
-build_json(Language, CodegenVersion, ExtraDeps, ModelsAbs, Plugin, Edition, Service, Name) ->
+build_json(Language, CodegenVersion, ExtraDeps, ModelsAbs, Plugin, Edition, Service, Name, Protocol) ->
     Primary =
         "io.github.f34nk.smithy.beam:" ++ codegen_artifact(Language) ++ ":" ++ CodegenVersion,
     Deps = unique([Primary | (?COMMON_MAVEN_DEPS ++ ExtraDeps)]),
     Settings0 = [{<<"edition">>, iolist_to_binary(Edition)}],
     Settings1 = maybe_setting(Settings0, <<"service">>, Service),
-    Settings = maybe_setting(Settings1, <<"name">>, Name),
+    Settings2 = maybe_setting(Settings1, <<"name">>, Name),
+    Settings = maybe_setting(Settings2, <<"protocol">>, Protocol),
     Map = #{
         <<"version">> => <<"1.0">>,
         <<"sources">> => [iolist_to_binary(ModelsAbs)],

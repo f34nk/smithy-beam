@@ -1,7 +1,7 @@
 defmodule SmithyBeam.MixProject do
   use Mix.Project
 
-  @version "0.1.5"
+  @version "0.1.7"
   @source_url "https://github.com/f34nk/smithy-beam"
 
   def project do
@@ -31,7 +31,8 @@ defmodule SmithyBeam.MixProject do
 
   defp deps do
     [
-      {:jason, "~> 1.4"},
+      # jason is test-only so the rebar3 project plugin has no Mix deps to compile
+      {:jason, "~> 1.4", only: :test},
       {:ex_doc, ">= 0.0.0", only: :dev, runtime: false}
     ]
   end

@@ -49,12 +49,12 @@ defmodule SmithyBeam.BuildJson do
   def encode!(config) do
     config
     |> to_map()
-    |> Jason.encode!(pretty: true)
+    |> SmithyBeam.Json.encode_pretty!()
   end
 
   def write!(config, path) do
     File.mkdir_p!(Path.dirname(path))
-    File.write!(path, encode!(config) <> "\n")
+    File.write!(path, encode!(config))
     path
   end
 

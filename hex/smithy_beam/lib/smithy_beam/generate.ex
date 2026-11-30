@@ -133,7 +133,7 @@ defmodule SmithyBeam.Generate do
     }
 
     payload
-    |> Jason.encode!()
+    |> SmithyBeam.Json.encode!()
     |> then(&:crypto.hash(:sha256, &1))
     |> Base.encode16(case: :lower)
   end
